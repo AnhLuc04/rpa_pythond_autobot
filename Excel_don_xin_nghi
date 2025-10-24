@@ -1,0 +1,206 @@
+import os
+import time
+import requests
+from dotenv import load_dotenv
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+import json
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.common.exceptions import InvalidSessionIdException, WebDriverException
+# ----- Load biến môi trường -----
+load_dotenv()
+SP365_URL = "https://thf.sp365.vn/"
+USERNAME = os.getenv("SP365_USER") or "cbnv@thanhhoaford.com.vn"
+PASSWORD = os.getenv("SP365_PASS") or "Thf@2301"
+WEB_APP_URL = "https://script.google.com/macros/s/AKfycbx0eyF0A32QmvxU6q6EcWI7MVVLmti90_AZmDifTgP-Yh57ajck-JXhPXY1gxq5THuLYQ/exec"
+def update_row(row_index, id_value=None, status=None):
+    payload = {"row": row_index}
+    if id_value is not None:
+        payload["ID"] = id_value
+    if status is not None:
+        payload["Trạng Thái"] = status
+
+    try:
+        response = requests.post(WEB_APP_URL, json=payload)
+        if response.status_code == 200:
+            result = response.json()
+            if result.get("success"):
+                print(f"✅ Đã update row {row_index} | ID={id_value} | Trạng Thái={status}")
+                return True
+            else:
+                print(f"❌ Không update được row {row_index}")
+        else:
+            print(f"Lỗi POST: {response.status_code}")
+    except Exception as e:
+        print("Lỗi khi POST:", e)
+    return False
+
+# ----- Lấy dữ liệu từ Sheet -----
+def get_sheet_data():
+    try:
+        response = requests.get(WEB_APP_URL)
+        if response.status_code == 200:
+            data = response.json()
+            if data and isinstance(data, list) and isinstance(data[0], dict):
+                return data
+            else:
+                print("Cảnh báo: Web App trả về không phải list of dict")
+        else:
+            print(f"Lỗi Web App GET: {response.status_code}")
+    except Exception as e:
+        print("Lỗi gọi Web App GET:", e)
+    return []
+
+# ----- Lọc row chỉ lấy "Chưa xử lý" -----
+def get_pending_rows():
+    data = get_sheet_data()
+    pending = []
+    for idx, row in enumerate(data, start=2):
+        row['row_index'] = idx
+        value = str(row.get("Trạng Thái", "")).strip().lower()
+        # ✅ Lấy khi trạng thái là "bước xử lý" hoặc "chưa xử lý"
+        if value in ["bước xử lý",]:
+            pending.append(row)
+    pending.sort(key=lambda x: x['row_index'])
+    return pending
+
+
+# ----- Cập nhật trạng thái vào Sheet -----
+def update_note(row_index, note="Bước xử lý"):
+    payload = {"row": row_index, "status": note}
+    try:
+        response = requests.post(WEB_APP_URL, json=payload)
+        if response.status_code == 200:
+            result = response.json()
+            if result.get("success"):
+                print(f"✅ Đã update Note row {row_index}")
+                return True
+            else:
+                print(f"❌ Không update được row {row_index}")
+        else:
+            print(f"Lỗi POST: {response.status_code}")
+    except Exception as e:
+        print("Lỗi khi POST:", e)
+    return False
+
+# ----- Chrome driver config -----
+chrome_opts = Options()
+chrome_opts.add_argument("--start-maximized")
+chrome_opts.add_argument("--disable-gpu")
+chrome_opts.add_argument("--no-sandbox")
+chrome_opts.add_argument("--disable-dev-shm-usage")
+driver = webdriver.Chrome(options=chrome_opts)
+wait = WebDriverWait(driver, 20)
+
+# ================== LOGIN ==================
+try:
+    driver.get(SP365_URL)
+
+    # B1: Click nút mở đầu
+    first_button = wait.until(EC.element_to_be_clickable(
+        (By.XPATH, '//*[@id="sp365"]/div/div/div/div/button')))
+    first_button.click()
+    print("Đã click nút mở đầu")
+
+    # B2: Chuyển tab login Microsoft
+    time.sleep(3)
+    tabs = driver.window_handles
+    if len(tabs) > 1:
+        driver.switch_to.window(tabs[-1])
+        print("Đã chuyển sang tab:", driver.current_url)
+
+    # B3: Nhập username + password
+    wait.until(EC.url_contains("login.microsoftonline.com"))
+    username_el = wait.until(EC.visibility_of_element_located((By.ID, "i0116")))
+    username_el.clear()
+    username_el.send_keys(USERNAME)
+    driver.find_element(By.ID, "idSIButton9").click()
+    print("Đã nhập username")
+
+    password_el = wait.until(EC.visibility_of_element_located((By.ID, "i0118")))
+    password_el.clear()
+    password_el.send_keys(PASSWORD)
+    driver.find_element(By.ID, "idSIButton9").click()
+    print("Đã nhập password")
+    time.sleep(5)
+
+    # Stay signed in (nếu có)
+    try:
+        stay_btn = WebDriverWait(driver, 5).until(
+            EC.presence_of_element_located((By.XPATH, '//*[@id="idSIButton9"]'))
+        )
+        driver.execute_script("arguments[0].click();", stay_btn)
+        print("Đã chọn 'Yes' ở màn hình Stay signed in")
+    except:
+        print("Không thấy màn hình Stay signed in, bỏ qua")
+
+    # Quay về tab SP365
+    time.sleep(3)
+    driver.switch_to.window(driver.window_handles[-1])
+    print("Đang ở tab SP365 sau login:", driver.current_url)
+    target_url = "https://thf.sp365.vn/v2/mass/workflow/18/list"
+    driver.get(target_url)
+    pending_rows = get_pending_rows()
+    print(f"🔹 Số row cần xử lý: {len(pending_rows)}")
+    # Mở workflow form
+ 
+    time.sleep(2)
+
+   # ================== XỬ LÝ ROW CHƯA HOÀN THÀNH ==================
+    for row in get_pending_rows():
+        row_index = row['row_index']
+        print("Xử lý row:", row_index, row)
+        try:
+        # Nhập ID vào input và Enter
+            time.sleep(2)
+            workflow_input = WebDriverWait(driver, 15).until(
+                    EC.element_to_be_clickable((By.CSS_SELECTOR, "[id^='workflowfield-'][id$='__control']"))
+                )
+            workflow_input.click()
+            workflow_input.send_keys(Keys.CONTROL, 'a')
+            workflow_input.send_keys(Keys.DELETE)
+            time.sleep(0.2)
+            workflow_input.send_keys(str(row["ID"]))
+            workflow_input.send_keys(Keys.ENTER)
+            print(f"✅ Nhập ID {row['ID']} xong")
+
+        # Lấy giá trị ID từ bảng
+            element = wait.until(EC.visibility_of_element_located((
+            By.CSS_SELECTOR,
+            "#app-workflow div.fui-TableBody div:nth-child(1) > div:nth-child(2) > div > div"
+        )))
+
+            id_value = element.text.strip()
+            print("🔹 ID lấy được:", id_value)
+
+# Lấy trạng thái (giả sử cột trạng thái nằm ở cột 6)
+            status_element = WebDriverWait(driver, 10).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR,
+                    "#app-workflow > div > div.___11ev4z7.fpzvzei.f22iagw.f1vx9l62.fz7g6wx.f1oy3dpc "
+                    "> div.___rwt6tl0.f22iagw.f1063pyq.fz7g6wx.f1p9o1ba "
+                    "> div.___11mglnq.f22iagw.f1vx9l62.fz7g6wx.f5zp4f "
+                    "> div.___196fkzs.f22iagw.fz7g6wx.f1oy3dpc.f1vx9l62.f12lm4oi "
+                    "> div > div:nth-child(2) > div "
+                    "> div.fui-Table.table.___4cqkv60.fgkb47j.fhovq9v.ftgm304.famjcw1.f1001jzr.f12sh2x5.f1r98azr.f1acs6jw.fuzzvh5.f19aehnd.f180phum.f1w00nmf.f14oqhab.f1dx818q.f1wsmvp2.fxv2tmp.f1spsqmh "
+                    "> div.fui-TableBody.___oeyxrt0.ftgm304 "
+                    "> div:nth-child(1) > div:nth-child(6) > div > div > span"))
+            )
+            status_value = status_element.text.strip()
+            print("🔹 Trạng thái lấy được:", status_value)
+
+# ✅ Cập nhật vào Sheet: ID + Trạng thái
+            update_row(row_index, id_value=id_value, status=status_value)
+
+
+        except Exception as e:
+            print(f"❌ Lỗi khi xử lý row {row_index} | ID {row.get('ID', '')}: {e}")
+
+finally:
+    driver.quit()
